@@ -188,9 +188,41 @@
             font-size: 0.9rem;
             margin-bottom: 2rem;
         }
+
+        .error-banner {
+            display: none;
+            position: fixed;
+            top: 0;
+            left: 0;
+            right: 0;
+            z-index: 50;
+            padding: 1rem 1.25rem;
+            background: #2a0f0f;
+            border-bottom: 1px solid #7f1d1d;
+            color: #fca5a5;
+            font-size: 0.9rem;
+            line-height: 1.5;
+        }
+
+        .error-banner.visible {
+            display: block;
+        }
+
+        .empty-state {
+            color: var(--text-muted);
+            font-size: 1rem;
+            line-height: 1.7;
+            text-align: center;
+            padding: 2rem;
+            background: var(--card-bg);
+            border: 1px solid var(--border-color);
+            border-radius: 16px;
+        }
     </style>
 </head>
 <body class="cinematic-gradient">
+    <div id="error-banner" class="error-banner" role="alert" aria-live="assertive"></div>
+
     <!-- Page 1: First 20 Items -->
     <div id="page1" class="page active pb-20">
         <div class="max-w-2xl mx-auto px-6 pt-16 md:pt-24">
@@ -335,8 +367,63 @@
             }
         };
 
+        const ITEMS_PER_PAGE = 20;
+
         let checkedItems = new Set();
         let randomizedStatements = [];
+
+        function showError(message) {
+            const banner = document.getElementById('error-banner');
+            if (!banner) return;
+            banner.textContent = message;
+            banner.classList.add('visible');
+        }
+
+        function reportError(context, error) {
+            console.error(`[Loop Identifier] ${context}:`, error);
+            showError(`Something went wrong while ${context}. Reload the page to start over.`);
+        }
+
+        function guard(context, fn) {
+            return (...args) => {
+                try {
+                    return fn(...args);
+                } catch (error) {
+                    reportError(context, error);
+                }
+            };
+        }
+
+        function requireElement(id) {
+            const element = document.getElementById(id);
+            if (!element) throw new Error(`Missing required element #${id}`);
+            return element;
+        }
+
+        function validateData() {
+            const knownTypes = Object.keys(typeInfo);
+            allStatements.forEach((statement, index) => {
+                if (!statement || typeof statement.text !== 'string' || !statement.text) {
+                    throw new Error(`Statement at index ${index} is missing text`);
+                }
+                if (!knownTypes.includes(statement.type)) {
+                    throw new Error(`Statement at index ${index} has unknown type "${statement.type}"`);
+                }
+            });
+            knownTypes.forEach(type => {
+                const info = typeInfo[type];
+                if (!info || !info.name || !info.description) {
+                    throw new Error(`Type "${type}" is missing name or description`);
+                }
+            });
+        }
+
+        function totalsByType() {
+            const totals = {};
+            Object.keys(typeInfo).forEach(type => { totals[type] = 0; });
+            allStatements.forEach(statement => { totals[statement.type]++; });
+            return totals;
+        }
 
         function shuffleArray(array) {
             const shuffled = [...array];
@@ -347,35 +434,35 @@
             return shuffled;
         }
 
-        function init() {
-            randomizedStatements = shuffleArray(allStatements);
-            
-            const checklist1El = document.getElementById('checklist1');
-            const checklist2El = document.getElementById('checklist2');
-
-            randomizedStatements.slice(0, 20).forEach((s, index) => {
+        function renderChecklist(container, statements, offset) {
+            statements.forEach((statement, position) => {
+                const index = offset + position;
                 const div = document.createElement('div');
                 div.className = 'checkbox-container';
                 div.dataset.index = index;
-                div.innerHTML = `
-                    <div class="custom-checkbox"></div>
-                    <span class="text-zinc-300 font-light leading-relaxed">${s.text}</span>
-                `;
-                div.onclick = () => toggleItem(index, div);
-                checklist1El.appendChild(div);
-            });
 
-            randomizedStatements.slice(20, 40).forEach((s, index) => {
-                const div = document.createElement('div');
-                div.className = 'checkbox-container';
-                div.dataset.index = index + 20;
-                div.innerHTML = `
-                    <div class="custom-checkbox"></div>
-                    <span class="text-zinc-300 font-light leading-relaxed">${s.text}</span>
-                `;
-                div.onclick = () => toggleItem(index + 20, div);
-                checklist2El.appendChild(div);
+                const checkbox = document.createElement('div');
+                checkbox.className = 'custom-checkbox';
+
+                const label = document.createElement('span');
+                label.className = 'text-zinc-300 font-light leading-relaxed';
+                label.textContent = statement.text;
+
+                div.append(checkbox, label);
+                div.onclick = guard('updating your selection', () => toggleItem(index, div));
+                container.appendChild(div);
             });
+        }
+
+        function init() {
+            validateData();
+            randomizedStatements = shuffleArray(allStatements);
+
+            const checklist1El = requireElement('checklist1');
+            const checklist2El = requireElement('checklist2');
+
+            renderChecklist(checklist1El, randomizedStatements.slice(0, ITEMS_PER_PAGE), 0);
+            renderChecklist(checklist2El, randomizedStatements.slice(ITEMS_PER_PAGE, ITEMS_PER_PAGE * 2), ITEMS_PER_PAGE);
         }
 
         function toggleItem(index, element) {
@@ -389,8 +476,9 @@
         }
 
         function goToPage(pageNum) {
+            const target = requireElement('page' + pageNum);
             document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
-            document.getElementById('page' + pageNum).classList.add('active');
+            target.classList.add('active');
             window.scrollTo(0, 0);
 
             if (pageNum === 3) {
@@ -399,10 +487,15 @@
         }
 
         function updateResults() {
-            const counts = { "Replayer": 0, "Anticipator": 0, "Perceiver": 0, "Looper": 0 };
-            
+            const counts = {};
+            Object.keys(typeInfo).forEach(type => { counts[type] = 0; });
+
             checkedItems.forEach(index => {
-                counts[randomizedStatements[index].type]++;
+                const statement = randomizedStatements[index];
+                if (!statement) {
+                    throw new Error(`Selected item ${index} is no longer in the checklist`);
+                }
+                counts[statement.type]++;
             });
 
             let maxCount = 0;
@@ -417,27 +510,51 @@
                 }
             }
 
-            const dominantResultsEl = document.getElementById('dominant-results');
+            const dominantResultsEl = requireElement('dominant-results');
+
+            if (dominantTypes.length === 0) {
+                dominantResultsEl.innerHTML = `
+                    <p class="empty-state">
+                        You haven't checked any statements yet, so there's no pattern to show.
+                        Go back and select the ones that resonate with you.
+                    </p>
+                `;
+                renderBreakdown(counts);
+                return;
+            }
+
             dominantResultsEl.innerHTML = dominantTypes.map(type => `
                 <div class="fade-in visible">
-                    <img src="${typeInfo[type].image}" alt="${typeInfo[type].name}" class="role-image">
+                    <img src="${typeInfo[type].image}" alt="${typeInfo[type].name}" class="role-image" data-role-image="true">
                     <h3 class="text-3xl font-semibold mb-6">${typeInfo[type].name}</h3>
                     <div class="description-text">
                         ${typeInfo[type].description}
                     </div>
-                   
-                    </p>
                 </div>
             `).join('<div class="h-px bg-zinc-800 w-full my-16"></div>');
 
-            const breakdownEl = document.getElementById('breakdown');
+            dominantResultsEl.querySelectorAll('img[data-role-image]').forEach(img => {
+                img.onerror = () => {
+                    console.warn(`[Loop Identifier] Failed to load result image: ${img.src}`);
+                    img.remove();
+                };
+            });
+
+            renderBreakdown(counts);
+        }
+
+        function renderBreakdown(counts) {
+            const breakdownEl = requireElement('breakdown');
+            const totals = totalsByType();
+
             breakdownEl.innerHTML = Object.keys(counts).map(type => {
-                const percentage = (counts[type] / 10) * 100;
+                const total = totals[type];
+                const percentage = total > 0 ? (counts[type] / total) * 100 : 0;
                 return `
                     <div>
                         <div class="flex justify-between text-xs mb-2">
                             <span class="text-zinc-400 uppercase tracking-wider">${type}</span>
-                            <span class="text-zinc-500">${counts[type]}/10</span>
+                            <span class="text-zinc-500">${counts[type]}/${total}</span>
                         </div>
                         <div class="result-bar">
                             <div class="result-progress" style="width: ${percentage}%"></div>
@@ -455,7 +572,25 @@
             goToPage(1);
         }
 
-        init();
+        window.addEventListener('error', event => {
+            console.error('[Loop Identifier] Uncaught error:', event.error || event.message);
+            showError('Something went wrong. Reload the page to start over.');
+        });
+
+        window.addEventListener('unhandledrejection', event => {
+            console.error('[Loop Identifier] Unhandled rejection:', event.reason);
+            showError('Something went wrong. Reload the page to start over.');
+        });
+
+        const originalGoToPage = goToPage;
+        goToPage = guard('changing pages', originalGoToPage);
+        restartChecklist = guard('starting over', restartChecklist);
+
+        try {
+            init();
+        } catch (error) {
+            reportError('loading the checklist', error);
+        }
     </script>
 </body>
 </html>
